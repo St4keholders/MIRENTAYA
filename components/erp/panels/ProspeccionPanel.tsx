@@ -30,14 +30,27 @@ const redDe = (url?: string | null) => {
   return k ? NOMBRE_RED[k] : 'Red';
 };
 
+/** CSV de leads con las mismas columnas en todo el módulo. */
+const COLUMNAS_CSV = ['Empresa', 'Teléfono', 'WhatsApp', 'Correo', 'Red principal', 'Ciudad', 'Estado', 'Puntaje', 'Web', 'Dirección', 'Dueño / gerente', 'Búsqueda', 'Fuente'];
+const slug = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+function exportarLeads(leads: Lead[], sufijo: string) {
+  descargarCSV(`prospeccion-${sufijo ? `${sufijo}-` : ''}${new Date().toISOString().slice(0, 10)}.csv`, COLUMNAS_CSV,
+    leads.map((l) => [l.nombre, l.telefono, linkWhatsApp(l.telefono), l.email, l.red_principal, l.ciudad, l.estado, l.puntaje,
+      l.datos?.web, l.datos?.direccion, l.datos?.contacto_dueno?.nombre,
+      l.datos?.busqueda ? `${l.datos.busqueda.tipo_negocio} · ${l.datos.busqueda.ciudad}` : '', l.fuente_url]));
+}
+const nombreBusqueda = (b: BusquedaProspeccion) => `${b.tipo_negocio} · ${b.ciudad}`;
+
 export default function ProspeccionPanel({ esAdmin }: { esAdmin: boolean }) {
   const t = useT();
   const [nueva, setNueva] = useState(false);
+  const [verBusquedas, setVerBusquedas] = useState(false);
   const [busqueda, setBusqueda] = useState('todas');
   const { data: busquedas, reload: recargarBusquedas } = useData<BusquedaProspeccion[]>('/api/erp/prospeccion', []);
 
   // Mientras haya búsquedas en cola, refrescar cada 15 s
-  const activas = busquedas.some((b) => b.estado === 'pendiente' || b.estado === 'procesando');
+  const enCurso = busquedas.filter((b) => b.estado === 'pendiente' || b.estado === 'procesando');
+  const activas = enCurso.length > 0;
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!activas) return;
@@ -56,22 +69,64 @@ export default function ProspeccionPanel({ esAdmin }: { esAdmin: boolean }) {
               de las empresas, y deja aquí los contactos ordenados por puntaje. Arranca en segundos y una búsqueda de 20 leads tarda unos 3 minutos.
             </span>
           </div>
-          <Btn variant="primary" onClick={() => setNueva(true)}>+ Nueva búsqueda</Btn>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Btn variant="ghost" onClick={() => setVerBusquedas(true)}>
+              Búsquedas · {busquedas.length}{activas ? ` · ${enCurso.length} en curso` : ''}
+            </Btn>
+            <Btn variant="primary" onClick={() => setNueva(true)}>+ Nueva búsqueda</Btn>
+          </div>
         </div>
       </Card>
 
-      <Busquedas busquedas={busquedas} onCambio={recargarBusquedas} onVer={(id) => setBusqueda(id)} />
+      {activas && (
+        <Card pad>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 13, color: t.text }}>
+            <span style={{ fontWeight: 600 }}>En curso:</span>
+            {enCurso.map((b) => (
+              <span key={b.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {nombreBusqueda(b)} <Badge tone={TONO_BUSQUEDA[b.estado]}>{ESTADOS_BUSQUEDA[b.estado]}</Badge>
+              </span>
+            ))}
+            <span style={{ fontSize: 12, color: t.subtext }}>Los resultados aparecen solos en la tabla al terminar.</span>
+          </div>
+        </Card>
+      )}
 
       <LeadsProspectados busquedas={busquedas} busqueda={busqueda} setBusqueda={setBusqueda} esAdmin={esAdmin} refrescar={tick} />
 
+      {verBusquedas && (
+        <BusquedasModal busquedas={busquedas} esAdmin={esAdmin} onClose={() => setVerBusquedas(false)}
+          onCambio={() => { recargarBusquedas(); setTick((x) => x + 1); }}
+          onVerEnTabla={(id) => { setBusqueda(id); setVerBusquedas(false); }}
+          onEliminada={(id) => { if (busqueda === id) setBusqueda('todas'); }} />
+      )}
       {nueva && <NuevaBusquedaModal onClose={() => setNueva(false)} onCreada={() => { setNueva(false); recargarBusquedas(); }} />}
     </div>
   );
 }
 
-/* ── Búsquedas lanzadas ─────────────────────────────────── */
-function Busquedas({ busquedas, onCambio, onVer }: {
-  busquedas: BusquedaProspeccion[]; onCambio: () => void; onVer: (id: string) => void;
+/* ── Sección de búsquedas: historial + detalle de cada una ─────────── */
+function BusquedasModal({ busquedas, esAdmin, onClose, onCambio, onVerEnTabla, onEliminada }: {
+  busquedas: BusquedaProspeccion[]; esAdmin: boolean; onClose: () => void; onCambio: () => void;
+  onVerEnTabla: (id: string) => void; onEliminada: (id: string) => void;
+}) {
+  const [abierta, setAbierta] = useState<string | null>(null);
+  const actual = busquedas.find((b) => b.id === abierta) || null;
+  return (
+    <Modal open onClose={onClose} width={actual ? 860 : 760} eyebrow="Prospección"
+      title={actual ? nombreBusqueda(actual) : `Búsquedas · ${busquedas.length}`}
+      footer={actual ? undefined : <Btn variant="primary" onClick={onClose}>Cerrar</Btn>}>
+      {actual
+        ? <DetalleBusqueda b={actual} esAdmin={esAdmin} onVolver={() => setAbierta(null)} onCambio={onCambio}
+            onVerEnTabla={() => onVerEnTabla(actual.id)}
+            onEliminada={() => { onEliminada(actual.id); setAbierta(null); onCambio(); }} />
+        : <ListaBusquedas busquedas={busquedas} onAbrir={setAbierta} onCambio={onCambio} />}
+    </Modal>
+  );
+}
+
+function ListaBusquedas({ busquedas, onAbrir, onCambio }: {
+  busquedas: BusquedaProspeccion[]; onAbrir: (id: string) => void; onCambio: () => void;
 }) {
   const t = useT();
   const notify = useToast();
@@ -79,37 +134,124 @@ function Busquedas({ busquedas, onCambio, onVer }: {
     try { await api(`/api/erp/prospeccion/${b.id}`, { method: 'PATCH', body: { accion } }); onCambio(); }
     catch (e) { notify((e as Error).message, 'error'); }
   };
-  if (!busquedas.length) return null;
+  if (!busquedas.length) return <span style={{ fontSize: 13, color: t.subtext }}>Aún no has lanzado búsquedas.</span>;
   return (
-    <Card>
-      <CardHeader title="Búsquedas" />
-      <Table<BusquedaProspeccion>
-        rows={busquedas.slice(0, 10)} rowKey={(b) => b.id}
-        cols={[
-          { key: 'q', label: 'Búsqueda', render: (b) => (
-            <Strong sub={`${fecha(b.created_at)}${b.creador ? ` · ${b.creador.nombre}` : ''} · ${CON_WEBSITE[b.con_website]}`}>
-              {b.tipo_negocio} · {b.ciudad}
-            </Strong>
-          ) },
-          { key: 'e', label: 'Estado', render: (b) => (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
-              <Badge tone={TONO_BUSQUEDA[b.estado]}>{ESTADOS_BUSQUEDA[b.estado]}</Badge>
-              {b.error && <span style={{ fontSize: 11, color: t.subtext, maxWidth: 260 }} title={b.error}>{b.error.slice(0, 80)}{b.error.length > 80 ? '…' : ''}</span>}
-            </div>
-          ) },
-          { key: 'n', label: 'Resultado', render: (b) => b.estado === 'completada' || b.total_nuevos > 0
-              ? <span style={{ fontSize: 12 }}><Mono bold color={t.green}>{b.total_nuevos}</Mono> nuevos <span style={{ color: t.subtext }}>· {b.total_duplicados} ya estaban</span></span>
-              : <Mono color={t.subtext}>—</Mono> },
-          { key: 'a', label: '', align: 'right', render: (b) => (
-            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-              {b.total_nuevos > 0 && <Btn small variant="link" onClick={() => onVer(b.id)}>Ver leads</Btn>}
-              {b.estado === 'pendiente' && <Btn small variant="ghost" onClick={() => accion(b, 'cancelar')}>Cancelar</Btn>}
-              {(b.estado === 'error' || b.estado === 'cancelada') && <Btn small variant="soft" onClick={() => accion(b, 'reintentar')}>Reintentar</Btn>}
-            </div>
-          ) },
-        ]}
-      />
-    </Card>
+    <div style={{ margin: '0 -4px' }}>
+      <span style={{ fontSize: 12, color: t.subtext }}>Haz clic en una búsqueda para ver sus leads, descargarlos o eliminarla.</span>
+      <div style={{ marginTop: 10 }}>
+        <Table<BusquedaProspeccion>
+          rows={busquedas} rowKey={(b) => b.id} onRowClick={(b) => onAbrir(b.id)}
+          cols={[
+            { key: 'q', label: 'Búsqueda', render: (b) => (
+              <Strong sub={`${fecha(b.created_at)}${b.creador ? ` · ${b.creador.nombre}` : ''} · ${CON_WEBSITE[b.con_website]}`}>
+                {nombreBusqueda(b)}
+              </Strong>
+            ) },
+            { key: 'e', label: 'Estado', render: (b) => (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                <Badge tone={TONO_BUSQUEDA[b.estado]}>{ESTADOS_BUSQUEDA[b.estado]}</Badge>
+                {b.error && <span style={{ fontSize: 11, color: t.subtext, maxWidth: 220 }} title={b.error}>{b.error.slice(0, 60)}{b.error.length > 60 ? '…' : ''}</span>}
+              </div>
+            ) },
+            { key: 'n', label: 'Resultado', render: (b) => b.estado === 'completada' || b.total_nuevos > 0
+                ? <span style={{ fontSize: 12 }}><Mono bold color={t.green}>{b.total_nuevos}</Mono> nuevos <span style={{ color: t.subtext }}>· {b.total_duplicados} ya estaban</span></span>
+                : <Mono color={t.subtext}>—</Mono> },
+            { key: 'a', label: '', align: 'right', render: (b) => (
+              <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }} onClick={(e) => e.stopPropagation()}>
+                {b.estado === 'pendiente' && <Btn small variant="ghost" onClick={() => accion(b, 'cancelar')}>Cancelar</Btn>}
+                {(b.estado === 'error' || b.estado === 'cancelada') && <Btn small variant="soft" onClick={() => accion(b, 'reintentar')}>Reintentar</Btn>}
+                <Btn small variant="link" onClick={() => onAbrir(b.id)}>Abrir →</Btn>
+              </div>
+            ) },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DetalleBusqueda({ b, esAdmin, onVolver, onCambio, onVerEnTabla, onEliminada }: {
+  b: BusquedaProspeccion; esAdmin: boolean; onVolver: () => void; onCambio: () => void; onVerEnTabla: () => void; onEliminada: () => void;
+}) {
+  const t = useT();
+  const notify = useToast();
+  const { data: leads, loading, setData } = useData<Lead[]>(`/api/erp/leads${qs({ origen: 'scraping', busqueda: b.id })}`, []);
+  const ordenados = useMemo(() => [...leads].sort((x, y) => (y.puntaje ?? 0) - (x.puntaje ?? 0)), [leads]);
+  const [borrando, setBorrando] = useState(false);
+
+  const eliminarLead = async (l: Lead) => {
+    if (!confirm(`¿Eliminar el prospecto "${l.nombre}"?\n\nSe borra de la base y las próximas búsquedas no lo volverán a traer.`)) return;
+    try {
+      await api('/api/erp/leads', { method: 'DELETE', body: { id: l.id } });
+      setData((x) => x.filter((y) => y.id !== l.id));
+      onCambio();
+      notify('Prospecto eliminado');
+    } catch (e) { notify((e as Error).message, 'error'); }
+  };
+
+  const eliminarBusqueda = async () => {
+    const enSeguimiento = leads.filter((l) => ['contactado', 'propuesta', 'ganado'].includes(l.estado)).length;
+    const aviso = `¿Eliminar la búsqueda "${nombreBusqueda(b)}" y sus ${leads.length} leads?`
+      + (enSeguimiento ? `\n\nAtención: ${enSeguimiento === 1 ? '1 de esos leads ya está' : `${enSeguimiento} de esos leads ya están`} en seguimiento (contactado, propuesta o ganado) y también se borrará${enSeguimiento === 1 ? '' : 'n'}.` : '')
+      + '\n\nNo se puede deshacer.';
+    if (!confirm(aviso)) return;
+    setBorrando(true);
+    try {
+      const r = await api<{ leads_eliminados?: number }>(`/api/erp/prospeccion/${b.id}`, { method: 'DELETE' });
+      notify(`Búsqueda eliminada${r?.leads_eliminados != null ? ` · ${r.leads_eliminados} leads borrados` : ''}`);
+      onEliminada();
+    } catch (e) { notify((e as Error).message, 'error'); setBorrando(false); }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <Btn small variant="ghost" onClick={onVolver}>← Todas las búsquedas</Btn>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Btn small variant="soft" onClick={onVerEnTabla} disabled={!leads.length}>Ver en la tabla</Btn>
+          <Btn small variant="ghost" onClick={() => exportarLeads(ordenados, slug(nombreBusqueda(b)))} disabled={!leads.length}>CSV · {leads.length} ↓</Btn>
+          {esAdmin && (
+            <Btn small variant="danger" onClick={eliminarBusqueda} disabled={borrando || b.estado === 'procesando'}>
+              {borrando ? 'Eliminando…' : 'Eliminar búsqueda'}
+            </Btn>
+          )}
+        </div>
+      </div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: t.subtext }}>
+        <Badge tone={TONO_BUSQUEDA[b.estado]}>{ESTADOS_BUSQUEDA[b.estado]}</Badge>
+        <span>{fecha(b.created_at)}{b.creador ? ` · ${b.creador.nombre}` : ''} · {CON_WEBSITE[b.con_website]} · {SERVICIOS[b.servicio] || b.servicio}</span>
+        <span>· <Mono bold color={t.green}>{leads.length}</Mono> leads{b.total_nuevos !== leads.length ? ` (trajo ${b.total_nuevos}; el resto se eliminó o se movió)` : ''}</span>
+      </div>
+      <div style={{ maxHeight: 420, overflowY: 'auto', margin: '0 -4px' }}>
+        <Table<Lead>
+          rows={ordenados} rowKey={(l) => l.id}
+          empty={loading ? 'Cargando…' : 'Esta búsqueda no tiene leads.'}
+          cols={[
+            { key: 'n', label: 'Empresa', render: (l) => <Strong sub={l.datos?.categoria || undefined}>{l.nombre}</Strong> },
+            { key: 't', label: 'Teléfono', render: (l) => <Mono color={l.telefono ? t.text : t.subtext}>{l.telefono || '—'}</Mono> },
+            { key: 'm', label: 'Correo', render: (l) => <span style={{ fontSize: 12, color: l.email ? t.text : t.subtext }}>{l.email || '—'}</span> },
+            { key: 'e', label: 'Estado', render: (l) => <Badge tone={l.estado === 'ganado' ? 'green' : l.estado === 'nuevo' ? 'sky' : 'gray'}>{ESTADOS_LEAD.find(([v]) => v === l.estado)?.[1] || l.estado}</Badge> },
+            { key: 'p', label: 'Puntaje', align: 'right', render: (l) => <Puntaje valor={l.puntaje} /> },
+            ...(esAdmin ? [{ key: 'x', label: '', align: 'right' as const, width: 24, render: (l: Lead) => <BotonEliminar nombre={l.nombre} onClick={() => eliminarLead(l)} /> }] : []),
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+function BotonEliminar({ nombre, onClick }: { nombre: string; onClick: () => void }) {
+  const t = useT();
+  const rojo = t.isDark ? '#FF8080' : '#DC2626';
+  return (
+    <button type="button" aria-label={`Eliminar ${nombre}`} title="Eliminar prospecto"
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6,
+        border: `1px solid ${t.border}`, background: 'transparent', color: t.subtext, cursor: 'pointer', fontSize: 15, lineHeight: 1 }}
+      onMouseEnter={(e) => { e.currentTarget.style.color = rojo; e.currentTarget.style.borderColor = rojo; }}
+      onMouseLeave={(e) => { e.currentTarget.style.color = t.subtext; e.currentTarget.style.borderColor = t.border; }}>
+      ×
+    </button>
   );
 }
 
@@ -149,10 +291,8 @@ function LeadsProspectados({ busquedas, busqueda, setBusqueda, esAdmin, refresca
     } catch (e) { notify((e as Error).message, 'error'); }
   };
 
-  const exportar = () => descargarCSV(`prospeccion-${new Date().toISOString().slice(0, 10)}.csv`,
-    ['Empresa', 'Teléfono', 'WhatsApp', 'Correo', 'Red principal', 'Ciudad', 'Estado', 'Puntaje', 'Web', 'Dirección', 'Dueño / gerente', 'Fuente'],
-    filas.map((l) => [l.nombre, l.telefono, linkWhatsApp(l.telefono), l.email, l.red_principal, l.ciudad, l.estado, l.puntaje,
-      l.datos?.web, l.datos?.direccion, l.datos?.contacto_dueno?.nombre, l.fuente_url]));
+  const busquedaActual = busquedas.find((b) => b.id === busqueda);
+  const exportar = () => exportarLeads(filas, [busquedaActual && slug(nombreBusqueda(busquedaActual)), estado !== 'todos' && estado, dq && slug(dq)].filter(Boolean).join('-'));
 
   const opcionesBusqueda: Array<[string, string]> = [
     ['todas', 'Todas las búsquedas'],
@@ -170,7 +310,8 @@ function LeadsProspectados({ busquedas, busqueda, setBusqueda, esAdmin, refresca
             <FilterSelect value={busqueda} onChange={setBusqueda} options={opcionesBusqueda} />
             <FilterSelect value={estado} onChange={setEstado} options={[['todos', 'Todas las etapas'], ...ESTADOS_LEAD]} />
             <FilterSelect value={orden} onChange={(v) => setOrden(v as 'puntaje' | 'fecha')} options={[['puntaje', 'Mayor puntaje'], ['fecha', 'Más recientes']]} />
-            <Btn small variant="ghost" onClick={exportar}>CSV ↓</Btn>
+            <Btn small variant="ghost" onClick={exportar} disabled={!filas.length || loading}
+              title="Descarga solo lo que ves en la tabla, con los filtros aplicados">CSV · {filas.length} ↓</Btn>
           </Toolbar>
         }
       />
@@ -202,16 +343,7 @@ function LeadsProspectados({ busquedas, busqueda, setBusqueda, esAdmin, refresca
             </select>
           ) },
           { key: 'p', label: 'Puntaje', align: 'right', render: (l) => <Puntaje valor={l.puntaje} /> },
-          ...(esAdmin ? [{ key: 'x', label: '', align: 'right' as const, width: 24, render: (l: Lead) => (
-            <button type="button" aria-label={`Eliminar ${l.nombre}`} title="Eliminar prospecto"
-              onClick={(e) => { e.stopPropagation(); eliminar(l); }}
-              style={{ width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6,
-                border: `1px solid ${t.border}`, background: 'transparent', color: t.subtext, cursor: 'pointer', fontSize: 15, lineHeight: 1 }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = t.isDark ? '#FF8080' : '#DC2626'; e.currentTarget.style.borderColor = t.isDark ? '#FF8080' : '#DC2626'; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = t.subtext; e.currentTarget.style.borderColor = t.border; }}>
-              ×
-            </button>
-          ) }] : []),
+          ...(esAdmin ? [{ key: 'x', label: '', align: 'right' as const, width: 24, render: (l: Lead) => <BotonEliminar nombre={l.nombre} onClick={() => eliminar(l)} /> }] : []),
         ]}
       />
     </Card>
